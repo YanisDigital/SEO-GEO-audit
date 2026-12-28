@@ -73,6 +73,7 @@ that is what practitioners use.
     "competitor.com": {"maps_rating": 4.9, "maps_reviews": 310, "ai_mentions": 3}
   },
   "gaps_summary": "one line on the content gaps (gaps.json is read by the renderer)",
+  "gsc_summary": "one line on the Search Console data (gsc.json is read by the renderer)",
   "competitors": [
     {"name": "...", "url": "https://...", "notes": "...", "better_at": ["..."], "worse_at": ["..."]}
   ],
@@ -123,8 +124,8 @@ fallback).
 
 **entity**: see references/entity-directories.md. **benchmark**: don't write
 it; `scripts/benchmark.py` creates `benchmark.json` next to report.json and the
-renderer reads it. The same goes for `changes.json` (compare.py) and
-`gaps.json` (gaps.py). `benchmark_extra` adds per-host values the crawl can't see
+renderer reads it. The same goes for `changes.json` (compare.py),
+`gaps.json` (gaps.py) and `gsc.json` (gsc.py). `benchmark_extra` adds per-host values the crawl can't see
 (`maps_rating`, `maps_reviews`, `ai_mentions`; include the client's host too).
 
 Omit sections you have no data for (for example, `competitors` when none were
@@ -183,7 +184,8 @@ Bands: 80-100 good, 50-79 needs work, < 50 poor.
   saw it (URL plus field, header, value, or a browser observation). If you
   infer something, say "likely" and say why.
 - **No invented numbers.** Do not estimate traffic, rankings, revenue or
-  "+30% visibility". You have no data for that. Describe impact qualitatively
+  "+30% visibility". You have no data for that. The exception is measured data from the
+  owner's Search Console export (gsc.json): quote it with its period, and don't forecast from it. Describe impact qualitatively
   ("can remove the page from AI answers", "Google may choose the wrong URL").
 - **Plain words.** No filler, hype or stock phrases ("in today's digital landscape", "unlock", "seamless", "robust"), no strings of dashes for effect, no vague intensifiers. Say the finding, the evidence and the fix.
 - **Business language first, jargon second.** The reader may be the business

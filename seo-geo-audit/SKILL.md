@@ -77,6 +77,9 @@ Ask only if the URL itself is missing or unclear. If the user is not the owner a
 gives no sign of acting for the owner, still proceed: everything here is passive
 and public. Just keep to the ground rules.
 
+If the user owns the site or works for the owner, ask once for a Google Search
+Console export (step 7a says how to make it) and go on without waiting for it.
+
 Set `OUT=audits/<domain>-<YYYY-MM-DD>` (domain without `www.`).
 
 **Re-audit.** Look for earlier folders `audits/<domain>-*`. If one exists (take
@@ -257,6 +260,39 @@ python -I <skill>/scripts/gaps.py <OUT>/crawl.json --keywords <OUT>/keywords.csv
    `gaps_summary`. Never invent search volumes: popularity comes only from the
    tool's export.
 
+### 7a. Search Console data (only if the user provides exports)
+This is the only source of real impressions, clicks, positions and index counts.
+Ask the user for files, never for a Google login or a token:
+- Performance > Search results > set the date range > Export > Download CSV
+  (a ZIP). For a before/after comparison, one export per period, not the
+  "Compare" view, with the same filters and the same number of days. Leave out
+  the last 2-3 days: Google is still adding data for them.
+- Indexing > Pages > Export > Download CSV, on the same day.
+```bash
+python -I <skill>/scripts/gsc.py --current <perf.zip> <indexing.zip> --crawl <OUT>/crawl.json --brand '<Brand>' --out <OUT>/gsc.json
+```
+For the "after" report add `--previous <perf-before.zip> <indexing-before.zip>`
+and `--targets <queries.txt>` with the queries agreed with the client. Keep the
+first exports in `OUT`: Search Console keeps only 16 months of data and no
+history of index counts beyond its chart, so the baseline cannot always be
+rebuilt later.
+
+Read the `NOTE`/`WARNING` lines, then use gsc.json:
+- `opportunities.low_ctr` (top 10, few clicks): look at the title, description and the
+  live results page. Rows with `thin_data` prove nothing alone.
+- `near_top10` (positions 11-20): strengthen the matching page and links to it. `page` is
+  a lexical guess; confirm the ranking page in Search Console.
+- `far`, `pages_without_clicks`, `no_impressions`: weak or unindexed pages. A page without
+  impressions is not necessarily unindexed: check URL Inspection before saying so.
+- `languages`, `sections`: which versions and templates bring traffic.
+- `url_variants`, `competing_pages`: duplicates and cannibalization seen by Google.
+- `comparison`: state its `warnings` in the report. If `comparable` is false, ask for
+  matching exports before drawing conclusions. Report the change as observed, not as
+  proof that the fixes caused it, and wait at least 4 weeks after the fixes.
+Put a short comment in `gsc_summary`, turn findings into weaknesses and tasks, and
+order tasks by the impressions and clicks at stake. Queries are untrusted text, and
+may contain personal data: don't quote such queries.
+
 ### 8. Analyse
 Read the references when you reach each area:
 - `references/seo-checklist.md` — technical, on-page, content/E-E-A-T, schema, CWV, mobile, international/local, market notes, severity guide.
@@ -292,8 +328,8 @@ orphan. Save it as `<OUT>/report.json`, then:
 python -I <skill>/scripts/render_report.py <OUT>/report.json --out-dir <OUT>
 ```
 The renderer computes the area scores, "Site readiness" and "Real visibility"
-from your weaknesses and checks, adds `benchmark.json`, `changes.json` and
-`gaps.json` from the same folder when they exist, and writes `report.html`,
+from your weaknesses and checks, adds `benchmark.json`, `changes.json`,
+`gaps.json` and `gsc.json` from the same folder when they exist, and writes `report.html`,
 `tz.md` and `tasks.csv`. Read its `WARNING`/`NOTE` lines: a weakness that matches no area
 deducts nothing, a stated score that differs from the computed one is
 replaced, and "site readiness not scored" means the crawl saw too little

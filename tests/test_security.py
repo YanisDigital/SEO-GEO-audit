@@ -18,6 +18,7 @@ import collect  # noqa: E402
 import compare  # noqa: E402
 import extras  # noqa: E402
 import gaps  # noqa: E402
+import gsc  # noqa: E402
 import netsafe  # noqa: E402
 import psi  # noqa: E402
 import render_report  # noqa: E402
@@ -557,6 +558,145 @@ class GapsTests(unittest.TestCase):
         html_out = render_report.render_gaps(g, evil, render_report.DEFAULT_LABELS)
         self.assertNotIn("<img", html_out)
         self.assertNotIn('href="javascript', html_out)
+
+
+class GSCTests(unittest.TestCase):
+    """Search Console exports: parsing, opportunities, period comparison (offline)."""
+
+    def zip(self, files):
+        import tempfile
+        import zipfile
+        path = os.path.join(tempfile.mkdtemp(), "export.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, text in files.items():
+                z.writestr(name, text)
+        return path
+
+    @staticmethod
+    def dates(start_day, n, clicks, impressions, month="2026-10"):
+        return "Date,Clicks,Impressions,CTR,Position\n" + "".join(
+            f"{month}-{start_day + i:02d},{clicks},{impressions},1%,10\n" for i in range(n))
+
+    def test_tables_are_recognised_by_content_in_three_languages(self):
+        for head in ("Top queries,Clicks,Impressions,CTR,Position", "Популярні запити,Кліки,Покази,CTR,Позиція",
+                     "Популярные запросы,Клики,Показы,CTR,Позиция"):
+            d = gsc.load_export([self.zip({"a.csv": head + "\nsize chart,\"1,234\",20000,6.17%,\"3,4\"\n",
+                                           "b.csv": "X,A,B,C,D\nhttps://a.example/en,5,50,10%,7.5\n"})])
+            self.assertEqual(d["queries"][0], {"key": "size chart", "clicks": 1234, "impressions": 20000, "position": 3.4})
+            self.assertEqual(d["pages"][0]["clicks"], 5)
+
+    def test_countries_and_unknown_tables_are_not_taken_for_queries(self):
+        d = gsc.load_export([self.zip({"q.csv": "Top queries,Clicks,Impressions,CTR,Position\na b,1,2,50%,1\n",
+                                       "c.csv": "Country,Clicks,Impressions,CTR,Position\nUkraine,9,9,100%,1\n",
+                                       "z.csv": "foo,bar\n1,2\n"})])
+        self.assertEqual([r["key"] for r in d["queries"]], ["a b"])
+        self.assertEqual(sorted(d["skipped"]), ["c.csv", "z.csv"])
+
+    def test_comparison_export_is_refused_with_a_clear_message(self):
+        z = self.zip({"q.csv": "Top queries,Now Clicks,Before Clicks,Now Impressions,Before Impressions,Now CTR,"
+                               "Before CTR,Now Position,Before Position\na,1,2,3,4,1%,1%,1,2\n"})
+        with self.assertRaisesRegex(ValueError, "each period separately"):
+            gsc.load_export([z])
+
+    def test_oversized_archive_member_is_refused(self):
+        old, gsc.MAX_FILE_BYTES = gsc.MAX_FILE_BYTES, 1000
+        try:
+            with self.assertRaisesRegex(ValueError, "too large"):
+                gsc.load_export([self.zip({"q.csv": "query,clicks\n" + "a" * 100_000})])
+        finally:
+            gsc.MAX_FILE_BYTES = old
+
+    def test_bad_archive_and_empty_input(self):
+        import tempfile
+        bad = os.path.join(tempfile.mkdtemp(), "x.zip")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a zip")
+        with self.assertRaises(ValueError):
+            gsc.load_export([bad])
+        with self.assertRaises(ValueError):
+            gsc.load_export([self.zip({"z.csv": "foo,bar\n1,2\n"})])
+
+    def test_opportunities_skip_brand_and_small_queries(self):
+        def q(key, clicks, impressions, position):
+            return {"key": key, "clicks": clicks, "impressions": impressions, "position": position}
+        rows = [q(f"good {i}", 50, 1000, 5.0) for i in range(5)]
+        rows += [q("blue harbor login", 0, 900, 2.0), q("weak snippet", 2, 1000, 6.0), q("almost there", 1, 400, 13.0),
+                 q("far away", 0, 300, 45.0), q("tiny", 0, 3, 5.0), q("few data", 0, 25, 9.0)]
+        o = gsc.opportunities(rows, ["BlueHarbor"], 20)
+        self.assertEqual([x["query"] for x in o["low_ctr"]], ["weak snippet", "few data"])
+        self.assertEqual(o["low_ctr"][0]["site_ctr"], 4.97)     # the site's own CTR in this position band, without this query
+        self.assertNotIn("thin_data", o["low_ctr"][0])
+        self.assertTrue(o["low_ctr"][1]["thin_data"])
+        self.assertEqual([x["query"] for x in o["near_top10"]], ["almost there"])
+        self.assertEqual([x["query"] for x in o["far"]], ["far away"])
+
+    def test_url_variants_ignore_anchors(self):
+        rows = [{"key": k, "clicks": 1, "impressions": 10, "position": 5.0} for k in (
+            "https://a.example/en", "https://www.a.example/en/", "https://a.example/en?x=1",
+            "https://a.example/ru", "https://a.example/ru#faq")]
+        v = gsc.url_variants(rows)
+        self.assertEqual(len(v), 1)
+        self.assertEqual(len(v[0]["urls"]), 3)
+
+    def test_language_and_section_groups(self):
+        rows = [{"key": k, "clicks": 1, "impressions": 10, "position": 5.0} for k in (
+            "https://a.example/", "https://a.example/en/guides/x", "https://a.example/uk/guides/y", "https://a.example/uk")]
+        g = gsc.groups(rows)
+        self.assertEqual({x["group"]: x["pages"] for x in g["languages"]}, {"uk": 2, "en": 1, "/": 1})
+        self.assertEqual({x["group"]: x["pages"] for x in g["sections"]}, {"/guides": 2, "/": 2})
+
+    def test_compare_periods(self):
+        head = "Top queries,Clicks,Impressions,CTR,Position\n"
+        prev = gsc.load_export([self.zip({"d.csv": self.dates(1, 10, 10, 100),
+                                          "q.csv": head + "a,10,100,1%,12\nold,5,50,1%,4\n"})])
+        cur = gsc.load_export([self.zip({"d.csv": self.dates(11, 10, 20, 150),
+                                         "q.csv": head + "a,30,200,1%,8\nnew,3,40,1%,9\n"})])
+        c = gsc.compare_periods(cur, prev, ["a", "missing one"])
+        self.assertEqual((c["totals"]["previous"]["clicks"], c["totals"]["current"]["clicks"]), (100, 200))
+        self.assertTrue(c["comparable"])
+        a = next(x for x in c["queries"]["improved"] if x["key"] == "a")
+        self.assertEqual((a["clicks_before"], a["clicks_now"], a["position_before"], a["position_now"]), (10, 30, 12, 8))
+        self.assertEqual([x["key"] for x in c["queries"]["only_now"]], ["new"])
+        self.assertEqual([x["key"] for x in c["queries"]["only_before"]], ["old"])
+        self.assertEqual([t["clicks_now"] for t in c["targets"]], [30, None])
+
+    def test_incomparable_periods_are_flagged(self):
+        def codes(cur, prev):
+            return gsc.compare_periods(cur, prev, [])["warnings"]
+        a = gsc.load_export([self.zip({"d.csv": self.dates(1, 10, 10, 100), "f.csv": "Filter,Value\nCountry,Ukraine\n"})])
+        b = gsc.load_export([self.zip({"d.csv": self.dates(5, 20, 20, 150)})])
+        self.assertEqual(set(codes(b, a)), {"different_length", "periods_overlap", "filters_differ"})
+        self.assertIn("periods_swapped", codes(a, b))
+        q = gsc.load_export([self.zip({"q.csv": "query,clicks,impressions,ctr,position\na,1,2,1%,3\n"})])
+        self.assertIn("dates_unknown", codes(q, q))
+
+    def test_indexing_export(self):
+        d = gsc.load_export([self.zip({"c.csv": "Date,Not indexed,Indexed,Impressions\n2026-10-01,50,10,1\n2026-10-02,40,20,1\n",
+                                       "r.csv": "Reason,Source,Validation,Pages\nCrawled - currently not indexed,Google,x,33\n"})])
+        self.assertEqual((d["indexing"]["indexed"], d["indexing"]["not_indexed"], d["indexing"]["date"]), (20, 40, "2026-10-02"))
+        self.assertEqual(d["indexing"]["reasons"], [{"reason": "Crawled - currently not indexed", "pages": 33}])
+
+    def test_query_page_table_finds_competing_pages(self):
+        d = gsc.load_export([self.zip({"s.csv": "Query,Page,Clicks,Impressions,CTR,Position\n"
+                                                "a,https://a.example/1,1,60,1%,8\na,https://a.example/2,1,40,1%,9\n"
+                                                "b,https://a.example/1,1,99,1%,8\nb,https://a.example/2,0,1,1%,9\n"})])
+        self.assertEqual([x["query"] for x in gsc.competing_pages(d["query_pages"], 20)], ["a"])
+        self.assertEqual(sorted(r["key"] for r in d["queries"]), ["a", "b"])
+
+    def test_section_is_escaped(self):
+        evil = "<img src=x onerror=alert(1)>"
+        row = {"query": evil, "key": evil, "clicks": evil, "impressions": evil, "position": evil, "page": "javascript:alert(1)"}
+        g = {"baseline": {"totals": {"clicks": 1}, "period": {"start": evil, "end": evil}},
+             "opportunities": {"low_ctr": [row], "near_top10": [row], "far": [row]}, "top_pages": [row],
+             "languages": [{"group": evil}], "sections": [{"group": evil}], "url_variants": [{"urls": [evil, "javascript:x"]}],
+             "competing_pages": [{"query": evil, "pages": [row]}], "no_impressions": ["javascript:x", evil],
+             "indexing": {"indexed": evil, "not_indexed": 1, "reasons": [{"reason": evil, "pages": evil}]},
+             "comparison": {"warnings": [evil, "periods_overlap"], "totals": {"current": {"clicks": 2}, "previous": {"clicks": 1}},
+                            "queries": {"improved": [row]}, "targets": [row]}}
+        out = render_report.render_gsc(g, evil, render_report.DEFAULT_LABELS)
+        self.assertNotIn("<img", out)
+        self.assertNotIn('href="javascript', out)
+        self.assertEqual(render_report.render_gsc({}, None, render_report.DEFAULT_LABELS), "")
 
 
 class TaskStatusTests(unittest.TestCase):

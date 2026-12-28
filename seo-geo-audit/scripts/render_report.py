@@ -131,6 +131,46 @@ DEFAULT_LABELS = {
     "competitor_topics": "Competitor topics the site doesn't cover",
     "topic": "Topic",
     "gaps_note": "Lexical matching of word stems against titles, headings, URLs and text of the crawled pages: a list of leads to review, not a verdict.",
+    "gsc": "Google Search: impressions and clicks (Search Console)",
+    "gsc_period": "Period",
+    "gsc_totals": "{clicks} clicks, {impressions} impressions, CTR {ctr}%, average position {position}",
+    "gsc_note": "Source: the site's own Search Console export. Google hides rare queries and exports at most 1000 rows per table, so tables add up to less than the totals.",
+    "gsc_brand_split": "Clicks from the listed queries: {brand} with the brand name, {non_brand} without",
+    "gsc_clicks": "Clicks",
+    "gsc_impressions": "Impressions",
+    "gsc_ctr": "CTR, %",
+    "gsc_position": "Position",
+    "gsc_site_ctr": "Site's usual CTR here, %",
+    "gsc_thin_data": "little data",
+    "gsc_low_ctr": "In the top 10 but rarely clicked",
+    "gsc_near_top10": "Close to the first page (positions 11-20)",
+    "gsc_far": "Shown below position 20",
+    "gsc_top_pages": "Pages with the most clicks",
+    "gsc_pages_without_clicks": "Pages shown but never clicked",
+    "gsc_languages": "By language version",
+    "gsc_sections": "By site section",
+    "gsc_url_variants": "One page shown under several addresses",
+    "gsc_competing_pages": "Several pages shown for one query",
+    "gsc_no_impressions": "Known pages without impressions in this period",
+    "gsc_indexing": "Indexing",
+    "gsc_indexed": "Indexed",
+    "gsc_not_indexed": "Not indexed",
+    "gsc_comparison": "Google Search: before and after",
+    "gsc_comparison_note": "The difference between periods also includes seasonality, Google updates and competitors, not only the changes made on the site.",
+    "gsc_per_day": "per day",
+    "gsc_targets": "Target queries",
+    "gsc_targets_note": "A dash means the query is not in the export: no impressions, or Google hid it.",
+    "gsc_improved": "Queries that grew",
+    "gsc_declined": "Queries that fell",
+    "gsc_only_now": "Queries only in the current period",
+    "gsc_only_before": "Queries only in the previous period",
+    "gsc_w_dates_unknown": "Period dates are missing from an export, so equal length cannot be confirmed.",
+    "gsc_w_different_length": "The periods have different lengths: compare the values per day.",
+    "gsc_w_periods_swapped": "The current period starts before the previous one: the exports may be swapped.",
+    "gsc_w_periods_overlap": "The periods overlap.",
+    "gsc_w_filters_differ": "The exports were made with different filters.",
+    "gsc_w_sources_differ": "The totals come from different tables and are not directly comparable.",
+    "gsc_w_small_numbers": "Fewer than 100 clicks in a period: small changes may be chance.",
     "new_page_checklist": "New page is findable: linked from at least 3 relevant pages with descriptive anchors; unique title and description; one H1 in line with the title; self-referencing canonical; listed in the XML sitemap; structured data where the page type supports it; main content in the server HTML; indexable (no noindex, not blocked in robots.txt); a clear call or booking path",
     "proposals": "Proposed changes",
     "current": "Current",
@@ -211,7 +251,8 @@ MAX_SIDECAR_BYTES = 8 * 1024 * 1024
 MAX_CRAWL_BYTES = 64 * 1024 * 1024
 MIN_TOTAL_WORDS = 300    # below this the site has too little text to score
 MIN_MEDIAN_WORDS = 100   # with 3+ pages: most pages nearly empty (stubs or JavaScript-only content)
-SIDECARS = (("benchmark", "benchmark.json"), ("changes", "changes.json"), ("gaps", "gaps.json"))
+SIDECARS = (("benchmark", "benchmark.json"), ("changes", "changes.json"), ("gaps", "gaps.json"),
+            ("gsc", "gsc.json"))
 CSV_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\uff1d", "\uff0b", "\uff0d", "\uff20")
 URL_RX = re.compile(r"^https?://[^\s<>\"'`\\]+$", re.I)
 LANG_RX = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
@@ -406,7 +447,7 @@ def delta_tag(before, after, higher_is_better=True) -> str:
     if not isinstance(before, (int, float)) or not isinstance(after, (int, float)) \
             or isinstance(before, bool) or isinstance(after, bool) or before == after:
         return ""
-    diff = after - before
+    diff = round(after - before, 2)
     good = (diff > 0) == higher_is_better
     sign = "+" if diff > 0 else "&minus;"
     return f' <span class="tag {"yes" if good else "no"}">{sign}{e(abs(diff))}</span>'
@@ -572,6 +613,144 @@ def render_gaps(g: dict, comment, L: dict) -> str:
     return "".join(out)
 
 
+def gsc_table(rows, cols, L: dict, limit: int = 20) -> str:
+    """cols: (label key, function row -> html cell)."""
+    rows = [r for r in as_list(rows) if isinstance(r, dict)][:limit]
+    if not rows:
+        return ""
+    return ('<div class="table-wrap"><table><thead><tr>' + "".join(f"<th>{e(L[k])}</th>" for k, _ in cols)
+            + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(f"<td>{fn(r)}</td>" for _, fn in cols) + "</tr>" for r in rows)
+            + "</tbody></table></div>")
+
+
+def gsc_change(name: str):
+    def cell(r):
+        before, now = r.get(name + "_before"), r.get(name + "_now")
+        return f"{num_or_dash(before)} &rarr; {num_or_dash(now)}{delta_tag(before, now, name != 'position')}"
+    return cell
+
+
+def render_gsc(g: dict, comment, L: dict) -> str:
+    base = g.get("baseline") if isinstance(g.get("baseline"), dict) else {}
+    tot = base.get("totals") if isinstance(base.get("totals"), dict) else {}
+    idx = g.get("indexing") if isinstance(g.get("indexing"), dict) else {}
+    if not tot and not idx:
+        return ""
+    out = [f'<h2>{e(L["gsc"])}</h2><div class="card">']
+    if comment:
+        out.append(f"<p>{e(comment)}</p>")
+    per = base.get("period") if isinstance(base.get("period"), dict) else {}
+    if per.get("start"):
+        out.append(f'<p class="muted">{e(L["gsc_period"])}: {e(per.get("start"))} &ndash; {e(per.get("end"))}</p>')
+    if tot:
+        line = L["gsc_totals"]
+        for k in ("clicks", "impressions", "ctr", "position"):
+            line = line.replace("{" + k + "}", s(tot.get(k)) or "-")
+        out.append(f'<p class="basis">{e(line)}</p>')
+    split = g.get("brand_split")
+    if isinstance(split, dict):
+        line = L["gsc_brand_split"]
+        for k in ("brand", "non_brand"):
+            part = split.get(k) if isinstance(split.get(k), dict) else {}
+            line = line.replace("{" + k + "}", s(part.get("clicks")) or "0")
+        out.append(f"<p>{e(line)}</p>")
+    out.append(f'<p class="muted">{e(L["gsc_note"])}</p></div>')
+
+    def num(key):
+        return lambda r: num_or_dash(r.get(key))
+
+    def page(r):
+        return link(r.get("page")) if r.get("page") else '<span class="muted">&mdash;</span>'
+
+    def thin(r):
+        tag = f' <span class="tag">{e(L["gsc_thin_data"])}</span>' if r.get("thin_data") else ""
+        return e(r.get("query")) + tag
+    metrics = [("gsc_clicks", num("clicks")), ("gsc_impressions", num("impressions")), ("gsc_position", num("position"))]
+    opp = g.get("opportunities") if isinstance(g.get("opportunities"), dict) else {}
+    has_page = any(isinstance(r, dict) and "page" in r for k in ("low_ctr", "near_top10", "far") for r in as_list(opp.get(k)))
+    tail = [("best_page", page)] if has_page else []
+    sections = [
+        ("gsc_low_ctr", opp.get("low_ctr"), [("query", thin)] + metrics
+         + [("gsc_ctr", num("ctr")), ("gsc_site_ctr", num("site_ctr"))] + tail),
+        ("gsc_near_top10", opp.get("near_top10"), [("query", thin)] + metrics + tail),
+        ("gsc_far", opp.get("far"), [("query", thin)] + metrics + tail),
+        ("gsc_top_pages", g.get("top_pages"), [("pages", lambda r: link(r.get("key")))] + metrics),
+        ("gsc_pages_without_clicks", g.get("pages_without_clicks"), [("pages", lambda r: link(r.get("key")))] + metrics),
+        ("gsc_languages", g.get("languages"), [("gsc_languages", num("group")), ("pages", num("pages"))] + metrics),
+        ("gsc_sections", g.get("sections"), [("gsc_sections", num("group")), ("pages", num("pages"))] + metrics),
+        ("gsc_url_variants", g.get("url_variants"),
+         [("pages", lambda r: "<br>".join(link(u) for u in as_list(r.get("urls"))[:10])),
+          ("gsc_impressions", num("impressions"))]),
+        ("gsc_competing_pages", g.get("competing_pages"),
+         [("query", num("query")), ("pages", lambda r: "<br>".join(
+             f'{link(p.get("page"))} ({num_or_dash(p.get("impressions"))})'
+             for p in as_list(r.get("pages"))[:5] if isinstance(p, dict)))]),
+    ]
+    for label, rows, cols in sections:
+        table = gsc_table(rows, cols, L)
+        if table:
+            out.append(f'<h3 class="sub">{e(L[label])}</h3>{table}')
+    lonely = as_list(g.get("no_impressions"))
+    if lonely:
+        out.append(f'<h3 class="sub">{e(L["gsc_no_impressions"])}: {num_or_dash(g.get("no_impressions_total", len(lonely)))}'
+                   '</h3><div class="card"><ul>' + "".join(f"<li>{link(u)}</li>" for u in lonely[:20]) + "</ul></div>")
+    if idx:
+        out.append(f'<h3 class="sub">{e(L["gsc_indexing"])}</h3><div class="card">')
+        if "indexed" in idx:
+            out.append(f'<p>{e(L["gsc_indexed"])}: {num_or_dash(idx.get("indexed"))}, {e(L["gsc_not_indexed"])}: '
+                       f'{num_or_dash(idx.get("not_indexed"))} <span class="muted">{e(idx.get("date"))}</span></p>')
+        reasons = [r for r in as_list(idx.get("reasons")) if isinstance(r, dict)]
+        if reasons:
+            out.append("<ul>" + "".join(f'<li>{e(r.get("reason"))}: {num_or_dash(r.get("pages"))}</li>'
+                                        for r in reasons[:20]) + "</ul>")
+        out.append("</div>")
+    if isinstance(g.get("comparison"), dict):
+        out.append(render_gsc_comparison(g["comparison"], L))
+    return "".join(out)
+
+
+def render_gsc_comparison(c: dict, L: dict) -> str:
+    def sub(d, *keys):
+        for k in keys:
+            d = d.get(k) if isinstance(d, dict) else None
+        return d if isinstance(d, dict) else {}
+    out = [f'<h2>{e(L["gsc_comparison"])}</h2><div class="card">']
+    before, now = sub(c, "periods", "previous"), sub(c, "periods", "current")
+    if before.get("start") and now.get("start"):
+        out.append(f'<p>{e(L["before"])}: {e(before["start"])} &ndash; {e(before.get("end"))}. '
+                   f'{e(L["after"])}: {e(now["start"])} &ndash; {e(now.get("end"))}.</p>')
+    for w in as_list(c.get("warnings")):
+        out.append(f'<p><span class="tag medium">!</span>{e(L.get("gsc_w_" + s(w), w))}</p>')
+    out.append(f'<p class="muted">{e(L["gsc_comparison_note"])}</p></div>')
+    prev, cur = sub(c, "totals", "previous"), sub(c, "totals", "current")
+    rows = [(L["gsc_clicks"], prev.get("clicks"), cur.get("clicks"), True),
+            (L["gsc_impressions"], prev.get("impressions"), cur.get("impressions"), True),
+            (f'{L["gsc_clicks"]} {L["gsc_per_day"]}', prev.get("clicks_per_day"), cur.get("clicks_per_day"), True),
+            (f'{L["gsc_impressions"]} {L["gsc_per_day"]}', prev.get("impressions_per_day"),
+             cur.get("impressions_per_day"), True),
+            (L["gsc_ctr"], prev.get("ctr"), cur.get("ctr"), True),
+            (L["gsc_position"], prev.get("position"), cur.get("position"), False),
+            (L["gsc_indexed"], sub(c, "indexing", "previous").get("indexed"),
+             sub(c, "indexing", "current").get("indexed"), True)]
+    out.append(f'<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>{e(L["metric"])}</th>'
+               f'<th>{e(L["before"])}</th><th>{e(L["after"])}</th></tr></thead><tbody>')
+    for name, a, b, up in rows:
+        if a is not None or b is not None:
+            out.append(f"<tr><td>{e(name)}</td><td>{num_or_dash(a)}</td><td>{num_or_dash(b)}{delta_tag(a, b, up)}</td></tr>")
+    out.append("</tbody></table></div>")
+    cols = [("query", lambda r: e(r.get("key"))), ("gsc_clicks", gsc_change("clicks")),
+            ("gsc_impressions", gsc_change("impressions")), ("gsc_position", gsc_change("position"))]
+    targets = gsc_table(c.get("targets"), cols, L, 200)
+    if targets:
+        out.append(f'<h3 class="sub">{e(L["gsc_targets"])}</h3>{targets}<p class="muted">{e(L["gsc_targets_note"])}</p>')
+    for key in ("improved", "declined", "only_now", "only_before"):
+        table = gsc_table(sub(c, "queries").get(key), cols, L, 15)
+        if table:
+            out.append(f'<h3 class="sub">{e(L["gsc_" + key])}</h3>{table}')
+    return "".join(out)
+
+
 def render_benchmark(bench: dict, extra: dict, L: dict) -> str:
     sites = [x for x in as_list(bench.get("sites")) if isinstance(x, dict)][:6]
     if len(sites) < 2:
@@ -659,6 +838,9 @@ def render_html(d: dict, L: dict) -> str:
         for para in s(d["summary"]).split("\n\n"):
             out.append(f"<p>{e(para)}</p>")
         out.append("</div>")
+
+    if isinstance(d.get("gsc"), dict):
+        out.append(render_gsc(d["gsc"], d.get("gsc_summary"), L))
 
     if scores:
         out.append(f'<h2>{e(L["scores"])}</h2>')
@@ -1057,7 +1239,7 @@ def main() -> int:
     if not isinstance(d, dict):
         print("ERROR: report.json must contain a JSON object", file=sys.stderr)
         return 2
-    # benchmark.py, compare.py and gaps.py write their results next to report.json
+    # benchmark.py, compare.py, gaps.py and gsc.py write their results next to report.json
     for key, name in SIDECARS:
         path = os.path.join(os.path.dirname(os.path.abspath(args.data)), name)
         if isinstance(d.get(key), dict) or not os.path.isfile(path) or os.path.getsize(path) > MAX_SIDECAR_BYTES:
