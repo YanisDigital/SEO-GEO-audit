@@ -152,7 +152,11 @@ def site_key(host: str) -> str:
 
 
 def same_site(url: str, base_host: str) -> bool:
-    return site_key(urlsplit(url).hostname or "") == site_key(base_host)
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:  # e.g. "http://[bad" in a sitemap
+        return False
+    return site_key(host or "") == site_key(base_host)
 
 
 def clean_url(url: str) -> str:

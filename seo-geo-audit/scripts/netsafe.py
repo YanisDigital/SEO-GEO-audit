@@ -78,7 +78,10 @@ def validate_url(url: str) -> tuple[str, str, int]:
     """Return (scheme, ascii_host, port) or raise UnsafeURLError."""
     if any(ord(c) < 32 or c == " " for c in url):
         raise UnsafeURLError("URL contains whitespace or control characters")
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise UnsafeURLError(f"invalid URL: {exc}") from None
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise UnsafeURLError(f"scheme not allowed: {scheme or '(none)'}")
@@ -265,7 +268,12 @@ class SafeFetcher:
                 return result
             loc = (r["raw_headers"].get("location") or [None])[0]
             if follow_redirects and r["status"] in REDIRECT_CODES and loc:
-                nxt = urljoin(current, loc.strip())
+                try:
+                    nxt = urljoin(current, loc.strip())
+                except ValueError as exc:
+                    result.update(error=f"blocked: invalid redirect target: {exc}",
+                                  final_url=current, redirect_chain=chain)
+                    return result
                 chain.append({"url": current, "status": r["status"], "location": nxt[:2000]})
                 current = nxt
                 continue
@@ -318,10 +326,17 @@ def decode_body(body: bytes, content_type: str | None) -> str:
 
 
 def strip_url(url: str) -> str:
-    """Drop fragment and default port; lowercase scheme/host."""
+    """Drop fragment and default port; lowercase scheme/host.
+
+    A link with an invalid port (http://tel:+380...) is kept as written, without
+    credentials, so it can be reported; validate_url refuses to request it.
+    """
     p = urlsplit(url)
     host = (p.hostname or "").lower()
     netloc = host
-    if p.port and p.port not in (80, 443):
-        netloc = f"{host}:{p.port}"
+    try:
+        if p.port and p.port not in (80, 443):
+            netloc = f"{host}:{p.port}"
+    except ValueError:
+        netloc = p.netloc.rpartition("@")[2].lower()
     return urlunsplit((p.scheme.lower(), netloc, p.path or "/", p.query, ""))

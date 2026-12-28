@@ -186,6 +186,44 @@ class HTMLParsingTests(unittest.TestCase):
         self.assertEqual(page["title"], "Real Title")
 
 
+class MalformedURLTests(unittest.TestCase):
+    """Real pages contain hrefs such as http://tel:+380...; they must never stop a crawl."""
+
+    BAD_PORT = "http://tel:+380000000000"
+
+    def test_strip_url_keeps_a_link_with_an_invalid_port(self):
+        self.assertEqual(netsafe.strip_url(self.BAD_PORT + "#x"), self.BAD_PORT + "/")
+        self.assertEqual(netsafe.strip_url("https://Example.com:99999/a"), "https://example.com:99999/a")
+        self.assertEqual(netsafe.strip_url("https://user:pw@example.com:abc/a"), "https://example.com:abc/a")
+
+    def test_strip_url_still_normalises_valid_ports(self):
+        self.assertEqual(netsafe.strip_url("https://Example.com:443/a#b"), "https://example.com/a")
+        self.assertEqual(netsafe.strip_url("https://example.com:8443/a"), "https://example.com:8443/a")
+
+    def test_page_with_malformed_links_is_parsed(self):
+        html = (f'<html><body><h1>Shop</h1><a href="{self.BAD_PORT}">Call</a>'
+                '<a href="https://example.com:abc/x">Internal</a><a href="http://[bad">Brackets</a>'
+                '<a href="/ok">Fine</a></body></html>').encode()
+        page, links = collect.analyze_page("https://example.com/", HTMLParsingTests.page(html), "example.com")
+        self.assertEqual(page["h1_count"], 1)
+        self.assertIn(self.BAD_PORT + "/", page["external_urls"])
+        self.assertIn("https://example.com/ok", links)
+
+    def test_same_site_rejects_an_unparsable_url(self):
+        self.assertFalse(collect.same_site("http://[bad", "example.com"))
+
+    def test_malformed_urls_are_refused_not_raised(self):
+        for url in (self.BAD_PORT, "http://[bad"):
+            with self.assertRaises(netsafe.UnsafeURLError):
+                netsafe.validate_url(url)
+
+    def test_malformed_redirect_target_is_an_error_result(self):
+        fetcher = netsafe.SafeFetcher()
+        fetcher._one = lambda *a: {"status": 301, "raw_headers": {"location": ["http://[bad"]}, "body": b""}
+        res = fetcher.fetch("https://example.com/")
+        self.assertIn("invalid redirect target", res["error"])
+
+
 class HeadFallbackTests(unittest.TestCase):
     def test_failed_head_is_rechecked(self):
         self.assertTrue(collect.head_unreliable({"status": 404}))
